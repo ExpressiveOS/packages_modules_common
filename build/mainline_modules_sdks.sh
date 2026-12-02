@@ -15,6 +15,12 @@
 # limitations under the License.
 #
 
+# Add a timestamp to the debug output of every command that is executed.
+export PS4='+ $(date "+%Y/%m/%d %H:%M:%S")\011 '
+# Add a message when the script exits so that it is possible to determine how
+# long the last command executed took.
+trap 'echo Finished' EXIT
+
 function init() {
   declare -ga ARGV
   while (($# > 0)); do

@@ -114,7 +114,6 @@ function init() {
   declare -grx TARGET_BUILD_TYPE="${TARGET_BUILD_TYPE:-release}"
   declare -grx TARGET_BUILD_VARIANT="${TARGET_BUILD_VARIANT:-user}"
   declare -grx TARGET_PRODUCT="${product}"
-  declare -grx BUILD_PRE_S_APEX="${BUILD_PRE_S_APEX:-false}"
 
   # This script cannot handle compressed apexes
   declare -grx OVERRIDE_PRODUCT_COMPRESSED_APEX=false
@@ -131,7 +130,6 @@ function build_modules() {
 
   build/soong/soong_ui.bash --make-mode "$@" \
     ALWAYS_EMBED_NOTICES=true \
-    MODULE_BUILD_FROM_SOURCE=true \
     ${extra_build_params} \
     "${RUN_ERROR_PRONE:+"RUN_ERROR_PRONE=true"}" \
     "${CHECK_API:+"checkapi"}" \
@@ -145,10 +143,6 @@ function main() {
     echo "$0 must be run from the top of the Android source tree."
     exit 1
   fi
-
-  # Run installclean to remove previous artifacts, so they don't accumulate on
-  # the buildbots.
-  build/soong/soong_ui.bash --make-mode installclean
 
   DIST_DIR="${DIST_DIR}" build_modules
 }

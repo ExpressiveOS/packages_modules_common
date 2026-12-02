@@ -60,16 +60,12 @@ package pkg {
 
 """)
 
-    def create_snapshot_file(self, out_dir, name, for_r_build):
+    def create_snapshot_file(self, out_dir, name):
         zip_file = Path(mm.sdk_snapshot_zip_file(out_dir, name))
         with zipfile.ZipFile(zip_file, "w") as z:
             z.writestr("Android.bp", "")
             if name.endswith("-sdk"):
-                if for_r_build:
-                    for library in for_r_build.sdk_libraries:
-                        self.create_sdk_library_files(z, library.name)
-                else:
-                    self.create_sdk_library_files(z, re.sub(r"-.*$", "", name))
+                self.create_sdk_library_files(z, re.sub(r"-.*$", "", name))
 
     def build_snapshots(self, build_release, modules):
         self.snapshots.append((build_release.name, build_release.soong_env,
@@ -80,7 +76,7 @@ package pkg {
         # Create a fake sdk zip file for each module.
         for module in modules:
             for sdk in module.sdks:
-                self.create_snapshot_file(sdks_out_dir, sdk, module.for_r_build)
+                self.create_snapshot_file(sdks_out_dir, sdk)
         return sdks_out_dir
 
     def get_art_module_info_file_data(self, sdk):
@@ -160,6 +156,10 @@ class TestProduceDist(unittest.TestCase):
         os.mkdir(self.tmp_out_dir)
         self.tmp_dist_dir = os.path.join(self.tmp_dir, "dist")
         os.mkdir(self.tmp_dist_dir)
+        self.tmp_soong_log_dir = os.path.join(
+            self.tmp_dist_dir, "logs/soong_log"
+        )
+        os.makedirs(self.tmp_soong_log_dir, exist_ok=True)
         os.makedirs(
             os.path.join(self.tmp_dir, "prebuilts/module_sdk/AdServices"),
             exist_ok=True,
@@ -179,6 +179,7 @@ class TestProduceDist(unittest.TestCase):
             metalava_path="path/to/metalava",
             subprocess_runner=subprocess_runner,
             out_dir=self.tmp_out_dir,
+            soong_log_dir=self.tmp_soong_log_dir,
         )
         producer = mm.SdkDistProducer(
             subprocess_runner=subprocess_runner,
@@ -205,6 +206,7 @@ class TestProduceDist(unittest.TestCase):
         modules = [
             MAINLINE_MODULES_BY_APEX["com.android.art"],
             MAINLINE_MODULES_BY_APEX["com.android.ipsec"],
+            MAINLINE_MODULES_BY_APEX["com.android.uwb"],
             MAINLINE_MODULES_BY_APEX["com.android.tethering"],
             # Create a google specific module.
             mm.aosp_to_google(MAINLINE_MODULES_BY_APEX["com.android.wifi"]),
@@ -213,6 +215,7 @@ class TestProduceDist(unittest.TestCase):
             mm.Q,
             mm.R,
             mm.S,
+            mm.Tiramisu,
             mm.LATEST,
         ]
         self.produce_dist(modules, build_releases)
@@ -221,15 +224,19 @@ class TestProduceDist(unittest.TestCase):
         self.assertEqual(
             [
                 # Build specific snapshots.
-                "mainline-sdks/for-R-build/current/com.android.ipsec/sdk/ipsec-module-sdk-current.zip",
-                "mainline-sdks/for-R-build/current/com.android.tethering/sdk/tethering-module-sdk-current.zip",
-                "mainline-sdks/for-R-build/current/com.google.android.wifi/sdk/wifi-module-sdk-current.zip",
                 "mainline-sdks/for-S-build/current/com.android.art/host-exports/art-module-host-exports-current.zip",
                 "mainline-sdks/for-S-build/current/com.android.art/sdk/art-module-sdk-current.zip",
                 "mainline-sdks/for-S-build/current/com.android.art/test-exports/art-module-test-exports-current.zip",
                 "mainline-sdks/for-S-build/current/com.android.ipsec/sdk/ipsec-module-sdk-current.zip",
                 "mainline-sdks/for-S-build/current/com.android.tethering/sdk/tethering-module-sdk-current.zip",
                 "mainline-sdks/for-S-build/current/com.google.android.wifi/sdk/wifi-module-sdk-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.android.art/host-exports/art-module-host-exports-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.android.art/sdk/art-module-sdk-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.android.art/test-exports/art-module-test-exports-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.android.ipsec/sdk/ipsec-module-sdk-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.android.tethering/sdk/tethering-module-sdk-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.android.uwb/sdk/uwb-module-sdk-current.zip",
+                "mainline-sdks/for-Tiramisu-build/current/com.google.android.wifi/sdk/wifi-module-sdk-current.zip",
                 "mainline-sdks/for-latest-build/current/com.android.art/gantry-metadata.json",
                 "mainline-sdks/for-latest-build/current/com.android.art/host-exports/art-module-host-exports-current.zip",
                 "mainline-sdks/for-latest-build/current/com.android.art/sdk/art-module-sdk-current-api-diff.txt",
@@ -241,60 +248,14 @@ class TestProduceDist(unittest.TestCase):
                 "mainline-sdks/for-latest-build/current/com.android.tethering/gantry-metadata.json",
                 "mainline-sdks/for-latest-build/current/com.android.tethering/sdk/tethering-module-sdk-current-api-diff.txt",
                 "mainline-sdks/for-latest-build/current/com.android.tethering/sdk/tethering-module-sdk-current.zip",
+                "mainline-sdks/for-latest-build/current/com.android.uwb/gantry-metadata.json",
+                "mainline-sdks/for-latest-build/current/com.android.uwb/sdk/uwb-module-sdk-current-api-diff.txt",
+                "mainline-sdks/for-latest-build/current/com.android.uwb/sdk/uwb-module-sdk-current.zip",
                 "mainline-sdks/for-latest-build/current/com.google.android.wifi/gantry-metadata.json",
                 "mainline-sdks/for-latest-build/current/com.google.android.wifi/sdk/wifi-module-sdk-current-api-diff.txt",
                 "mainline-sdks/for-latest-build/current/com.google.android.wifi/sdk/wifi-module-sdk-current.zip",
             ],
             sorted(self.list_files_in_dir(self.tmp_dist_dir)))
-
-        r_snaphot_dir = os.path.join(self.tmp_out_dir,
-                                     "soong/mainline-sdks/test/for-R-build")
-        aosp_ipsec_r_bp_file = "com.android.ipsec/sdk_library/Android.bp"
-        aosp_tethering_r_bp_file = "com.android.tethering/sdk_library/Android.bp"
-        google_wifi_android_bp = "com.google.android.wifi/sdk_library/Android.bp"
-        self.assertEqual([
-            aosp_ipsec_r_bp_file,
-            "com.android.ipsec/sdk_library/public/android.net.ipsec.ike-removed.txt",
-            "com.android.ipsec/sdk_library/public/android.net.ipsec.ike-stubs.jar",
-            "com.android.ipsec/sdk_library/public/android.net.ipsec.ike.srcjar",
-            "com.android.ipsec/sdk_library/public/android.net.ipsec.ike.txt",
-            "com.android.ipsec/snapshot-creation-build-number.txt",
-            aosp_tethering_r_bp_file,
-            "com.android.tethering/sdk_library/public/framework-tethering-removed.txt",
-            "com.android.tethering/sdk_library/public/framework-tethering-stubs.jar",
-            "com.android.tethering/sdk_library/public/framework-tethering.srcjar",
-            "com.android.tethering/sdk_library/public/framework-tethering.txt",
-            "com.android.tethering/snapshot-creation-build-number.txt",
-            google_wifi_android_bp,
-            "com.google.android.wifi/sdk_library/public/framework-wifi-removed.txt",
-            "com.google.android.wifi/sdk_library/public/framework-wifi-stubs.jar",
-            "com.google.android.wifi/sdk_library/public/framework-wifi.srcjar",
-            "com.google.android.wifi/sdk_library/public/framework-wifi.txt",
-            "com.google.android.wifi/snapshot-creation-build-number.txt",
-            "ipsec-module-sdk-current.zip",
-            "tethering-module-sdk-current.zip",
-            "wifi-module-sdk-current.zip",
-        ], sorted(self.list_files_in_dir(r_snaphot_dir)))
-
-        def read_r_snapshot_contents(path):
-            abs_path = os.path.join(r_snaphot_dir, path)
-            with open(abs_path, "r", encoding="utf8") as file:
-                return file.read()
-
-        # Check the contents of the AOSP ipsec module
-        ipsec_contents = read_r_snapshot_contents(aosp_ipsec_r_bp_file)
-        expected = read_test_data("ipsec_for_r_Android.bp")
-        self.assertEqual(expected, ipsec_contents)
-
-        # Check the contents of the AOSP tethering module
-        tethering_contents = read_r_snapshot_contents(aosp_tethering_r_bp_file)
-        expected = read_test_data("tethering_for_r_Android.bp")
-        self.assertEqual(expected, tethering_contents)
-
-        # Check the contents of the Google ipsec module
-        wifi_contents = read_r_snapshot_contents(google_wifi_android_bp)
-        expected = read_test_data("google_wifi_for_r_Android.bp")
-        self.assertEqual(expected, wifi_contents)
 
     def test_old_release(self):
         modules = [
@@ -416,6 +377,7 @@ class TestProduceDist(unittest.TestCase):
             metalava_path="path/to/metalava",
             subprocess_runner=subprocess_runner,
             out_dir=self.tmp_out_dir,
+            soong_log_dir=self.tmp_soong_log_dir,
         )
         producer = mm.SdkDistProducer(
             subprocess_runner=subprocess_runner,
@@ -426,6 +388,7 @@ class TestProduceDist(unittest.TestCase):
         modules = [
             MAINLINE_MODULES_BY_APEX["com.android.art"],
             MAINLINE_MODULES_BY_APEX["com.android.ipsec"],
+            MAINLINE_MODULES_BY_APEX["com.android.uwb"],
             # Create a google specific module.
             mm.aosp_to_google(MAINLINE_MODULES_BY_APEX["com.android.wifi"]),
         ]
@@ -433,6 +396,7 @@ class TestProduceDist(unittest.TestCase):
             mm.Q,
             mm.R,
             mm.S,
+            mm.Tiramisu,
             mm.LATEST,
         ]
 
@@ -440,11 +404,6 @@ class TestProduceDist(unittest.TestCase):
 
         # Check the order in which the snapshots are built.
         self.assertEqual([
-            (
-                "R",
-                {},
-                ["com.android.ipsec", "com.google.android.wifi"],
-            ),
             (
                 "S",
                 {
@@ -456,12 +415,22 @@ class TestProduceDist(unittest.TestCase):
                 ],
             ),
             (
+                "Tiramisu",
+                {
+                    "SOONG_SDK_SNAPSHOT_TARGET_BUILD_RELEASE": "Tiramisu"
+                },
+                [
+                    "com.android.art", "com.android.ipsec", "com.android.uwb",
+                    "com.google.android.wifi"
+                ],
+            ),
+            (
                 "latest",
                 {
                     "SOONG_SDK_SNAPSHOT_TARGET_BUILD_RELEASE": "current"
                 },
                 [
-                    "com.android.art", "com.android.ipsec",
+                    "com.android.art", "com.android.ipsec", "com.android.uwb",
                     "com.google.android.wifi"
                 ],
             ),
@@ -474,6 +443,7 @@ class TestProduceDist(unittest.TestCase):
             metalava_path="path/to/metalava",
             subprocess_runner=subprocess_runner,
             out_dir=self.tmp_out_dir,
+            soong_log_dir=self.tmp_soong_log_dir,
         )
         producer = mm.SdkDistProducer(
             subprocess_runner=subprocess_runner,
@@ -548,6 +518,7 @@ class TestProduceDist(unittest.TestCase):
             metalava_path="path/to/metalava",
             subprocess_runner=subprocess_runner,
             out_dir=self.tmp_out_dir,
+            soong_log_dir=self.tmp_soong_log_dir,
         )
         producer = mm.SdkDistProducer(
             subprocess_runner=subprocess_runner,
@@ -801,6 +772,34 @@ class TestAndroidBpTransformations(unittest.TestCase):
         transformations = module.transformations(mm.Tiramisu, mm.Sdk)
         self.apply_transformations(src, transformations, mm.Tiramisu, expected)
 
+    def test_tethering_telephony_remover(self):
+        """Tests TetheringTelephonyDependencyRemover for Baklava releases."""
+        src = read_test_data("tethering_Android.bp.input")
+        expected_removed = read_test_data("tethering_baklava_Android.bp.expected")
+
+        module = MAINLINE_MODULES_BY_APEX["com.android.tethering"]
+
+        # 1. Test Baklava - should remove telephonycore
+        transformations = module.transformations(mm.Baklava, mm.Sdk)
+        self.apply_transformations(src, transformations, mm.Baklava, expected_removed)
+
+        # 2. Test Baklava-1 - should remove telephonycore
+        transformations = module.transformations(mm.Baklava_1, mm.Sdk)
+        self.apply_transformations(src, transformations, mm.Baklava_1, expected_removed)
+
+        # 3. Test VanillaIceCream - should remain UNCHANGED (logic is release-gated)
+        transformations = module.transformations(mm.VanillaIceCream, mm.Sdk)
+        self.apply_transformations(src, transformations, mm.VanillaIceCream, src)
+
+        # 4. Test LATEST - should remain UNCHANGED
+        transformations = module.transformations(mm.LATEST, mm.Sdk)
+        self.apply_transformations(src, transformations, mm.LATEST, src)
+
+        # 5. Test error case (missing entry on Baklava)
+        # Use the expected_removed as input, which doesn't have the telephony entry
+        with self.assertRaises(SystemExit):
+            self.apply_transformations(expected_removed, transformations, mm.Baklava, "")
+
 
 class TestFilterModules(unittest.TestCase):
 
@@ -865,6 +864,50 @@ four
  6
  7
 """)
+
+    def test_copy_zip_and_replace_deduplicates_paths(self):
+        producer = mock.Mock(mm.SdkDistProducer)
+        producer.subprocess_runner = mock.Mock(mm.SubprocessRunner)
+        with mock.patch.object(mm, "set_default_timestamp") as mock_set_timestamp:
+            mm.copy_zip_and_replace(
+                producer,
+                "src.zip",
+                "dest.zip",
+                "src_dir",
+                ["Android.bp", "Android.bp", "other.txt"],
+            )
+            mock_set_timestamp.assert_called_once_with(
+                "src_dir", ["Android.bp", "other.txt"]
+            )
+        producer.subprocess_runner.run.assert_called_once_with(
+            [
+                "zip",
+                "-q",
+                os.path.abspath("src.zip"),
+                "--out",
+                os.path.abspath("dest.zip"),
+                "Android.bp",
+                "other.txt",
+            ],
+            cwd="src_dir",
+        )
+
+
+class TestFilterModulesByFlag(unittest.TestCase):
+
+    def test_filter_modules_by_flag(self):
+        m1 = mm.MainlineModule(apex="m1", sdks=[], first_release=mm.LATEST)
+        m2 = mm.MainlineModule(apex="m2", sdks=[], first_release=mm.LATEST, flag="FLAG_OFF")
+        m3 = mm.MainlineModule(apex="m3", sdks=[], first_release=mm.LATEST, flag="FLAG_ON")
+        modules = [m1, m2, m3]
+
+        def fake_is_flag_enabled(flag_name):
+            return flag_name == "FLAG_ON"
+
+        with mock.patch("mainline_modules_sdks.is_flag_enabled", side_effect=fake_is_flag_enabled):
+            filtered = mm.filter_modules_by_flag(modules)
+            self.assertEqual(filtered, [m1, m3])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

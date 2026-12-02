@@ -200,20 +200,28 @@ filegroup_defaults {
     defaults_visibility: ["//visibility:public"],
 }
 
+APEX_LOWEST_MIN_SDK_VERSION = "31"
+
+java_defaults {
+    name: "mainline-module-lowest-min-sdk-version",
+    min_sdk_version: APEX_LOWEST_MIN_SDK_VERSION,
+    defaults_visibility: ["//visibility:public"],
+}
+
 // These apex_defaults serve as a common place to add properties which should
 // affect all mainline modules.
-
-APEX_LOWEST_MIN_SDK_VERSION = select(release_flag("RELEASE_DEPRECATE_MAINLINE_R_SUPPORT"), {
-    true: "31",
-    default: "30",
-})
-
-DCLA_MIN_SDK_VERSION = "31"
 
 apex_defaults {
     name: "any-launched-apex-modules",
     updatable: true,
     defaults_visibility: ["//visibility:public"],
+}
+
+soong_config_module_type_import {
+    from: "system/apex/Android.bp",
+    module_types: [
+        "library_linking_strategy_cc_defaults",
+    ],
 }
 
 apex_defaults {
@@ -223,58 +231,11 @@ apex_defaults {
     defaults_visibility: ["//visibility:public"],
 }
 
-soong_config_module_type_import {
-    from: "system/apex/Android.bp",
-    module_types: [
-        "library_linking_strategy_apex_defaults",
-        "library_linking_strategy_cc_defaults",
-    ],
-}
-
-library_linking_strategy_apex_defaults {
-    name: "q-launched-dcla-enabled-apex-module",
-    defaults_visibility: [
-        "//external/conscrypt/apex",
-        "//packages/modules/DnsResolver/apex",
-        "//frameworks/av/apex",
-    ],
-    defaults: ["q-launched-apex-module"],
-    soong_config_variables: {
-        library_linking_strategy: {
-            // Use the Q min_sdk_version
-            prefer_static: {},
-            // Override the Q min_sdk_version to min_sdk_version that supports dcla
-            conditions_default: {
-                min_sdk_version: DCLA_MIN_SDK_VERSION,
-            },
-        },
-    },
-}
-
 apex_defaults {
     name: "r-launched-apex-module",
     defaults: ["any-launched-apex-modules"],
     min_sdk_version: APEX_LOWEST_MIN_SDK_VERSION,
     defaults_visibility: ["//visibility:public"],
-}
-
-library_linking_strategy_apex_defaults {
-    name: "r-launched-dcla-enabled-apex-module",
-    defaults_visibility: [
-        "//packages/modules/adb:__subpackages__",
-        "//packages/modules/Connectivity/Tethering/apex",
-    ],
-    defaults: ["r-launched-apex-module"],
-    soong_config_variables: {
-        library_linking_strategy: {
-            // Use the R min_sdk_version
-            prefer_static: {},
-            // Override the R min_sdk_version to min_sdk_version that supports dcla
-            conditions_default: {
-                min_sdk_version: DCLA_MIN_SDK_VERSION,
-            },
-        },
-    },
 }
 
 apex_defaults {
@@ -334,6 +295,27 @@ apex_defaults {
     ],
 }
 
+apex_defaults {
+    name: "c-launched-apex-module",
+    defaults: ["any-launched-apex-modules"],
+    min_sdk_version: "37",
+    // Indicates that pre-installed version of this apex can be compressed.
+    // Whether it actually will be compressed is controlled on per-device basis.
+    compressible: true,
+    defaults_visibility: ["//packages/modules:__subpackages__"],
+}
+
+apex_defaults {
+    name: "d-launched-apex-module",
+    defaults: ["any-launched-apex-modules"],
+    // TODO(b/528334233): Update this when possible.
+    min_sdk_version: "37",
+    // Indicates that pre-installed version of this apex can be compressed.
+    // Whether it actually will be compressed is controlled on per-device basis.
+    compressible: true,
+    defaults_visibility: ["//packages/modules:__subpackages__"],
+}
+
 library_linking_strategy_cc_defaults {
     name: "apex-lowest-min-sdk-version",
     defaults_visibility: [
@@ -343,7 +325,10 @@ library_linking_strategy_cc_defaults {
     soong_config_variables: {
         library_linking_strategy: {
             prefer_static: {
-                min_sdk_version: "apex_inherit",
+                min_sdk_version: select(release_flag("RELEASE_DELETE_APEX_INHERIT_FROM_APEX_LOWEST_MIN_SDK_VERSION"), {
+                    true: APEX_LOWEST_MIN_SDK_VERSION,
+                    default: "apex_inherit",
+                }),
             },
         },
     },

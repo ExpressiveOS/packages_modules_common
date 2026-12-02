@@ -23,7 +23,6 @@ java_library_host {
     libs: [
         "cts-tradefed",
         "tradefed",
-        "compatibility-host-util",
         "androidx.annotation_annotation",
     ],
     static_libs: [
