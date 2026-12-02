@@ -71,6 +71,7 @@ prebuilt_etc {
         "//packages/modules/ConfigInfrastructure:__subpackages__",
         "//packages/modules/DeviceLock/apex:__subpackages__",
         "//packages/modules/ExtServices/apex:__subpackages__",
+        "//packages/modules/Files/apex:__subpackages__",
         "//packages/modules/HealthFitness:__subpackages__",
         "//packages/modules/IPsec/apex:__subpackages__",
         "//packages/modules/NeuralNetworks:__subpackages__",

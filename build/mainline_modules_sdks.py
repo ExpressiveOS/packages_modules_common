@@ -272,6 +272,36 @@ class UseNoPreferPropertyTransformation(SoongConfigVarTransformation):
         file.write("\n".join(lines) + "\n")
 
 
+@dataclasses.dataclass(frozen=True)
+class TetheringTelephonyDependencyRemover(FileTransformation):
+    """Removes the telephonycore entry from Android.bp in tethering.
+
+    This is a hack to remove telephonycore dependency from Android.bp file in
+    tethering module for Baklava and Baklava-1 build releases only.
+    """
+
+    def _apply_transformation(self, producer, file, build_release):
+        if build_release.name not in ["Baklava", "Baklava-1"]:
+            return
+
+        content = file.read()
+
+        # Removal of the specific entry
+        pattern = r'\s*\n\s*{\s*apex:\s*"com\.android\.telephonycore",\s*module:\s*"com\.android\.telephony-bootclasspath-fragment",\s*},'
+        new_content = re.sub(pattern, "", content)
+
+        if new_content != content:
+            print(f"    fixing tethering dependency in {self.path}")
+            file.seek(0)
+            file.truncate()
+            file.write(new_content)
+        else:
+            sys.exit(
+                f"Error: TelephonyCore module dependency does not exist in "
+                f"Tethering module's Android.bp"
+            )
+
+
 @dataclasses.dataclass()
 class SubprocessRunner:
     """Runs subprocesses"""
@@ -290,9 +320,16 @@ class SubprocessRunner:
 
     def run(self, *args, **kwargs):
         try:
-            print(f"Running {args} {kwargs}", flush=True)
+            print(
+                f"{datetime.datetime.now()}: Running {args} {kwargs}",
+                flush=True,
+            )
             return subprocess.run(
-                *args, check=True, stdout=self.stdout, stderr=self.stderr, **kwargs
+                *args,
+                check=True,
+                stdout=self.stdout,
+                stderr=self.stderr,
+                **kwargs,
             )
         except subprocess.CalledProcessError as e:
             sys.stdout.flush()
@@ -402,6 +439,9 @@ class SnapshotBuilder:
     # The OUT_DIR environment variable.
     out_dir: str
 
+    # The path to save the log files from soong.
+    soong_log_dir: str
+
     # The out/soong/mainline-sdks directory.
     mainline_sdks_dir: str = ""
 
@@ -423,7 +463,7 @@ class SnapshotBuilder:
             self.mainline_sdks_dir, f"{sdk_name}-{SDK_VERSION}.zip"
         )
 
-    def build_target_paths(self, build_release, target_paths):
+    def build_target_paths(self, build_release, target_paths, tag):
         # Extra environment variables to pass to the build process.
         extraEnv = {
             # TODO(ngeoffray): remove SOONG_ALLOW_MISSING_DEPENDENCIES, but
@@ -432,13 +472,18 @@ class SnapshotBuilder:
             # Set SOONG_SDK_SNAPSHOT_USE_SRCJAR to generate .srcjars inside
             # sdk zip files as expected by prebuilt drop.
             "SOONG_SDK_SNAPSHOT_USE_SRCJAR": "true",
+            # Set SOONG_SDK_SNAPSHOT_JAVA_VERSION to configure the Java version
+            # used for stubs generation in the SDK snapshot.
+            "SOONG_SDK_SNAPSHOT_JAVA_VERSION": "1.8",
         }
         extraEnv.update(build_release.soong_env)
 
         # Set the format specifier, if needed.
         format_specifier = build_release.signature_format_specifier
         if format_specifier != "":
-            extraEnv["SOONG_SDK_SNAPSHOT_SIGNATURE_FORMAT_SPECIFIER"] = format_specifier
+            extraEnv["SOONG_SDK_SNAPSHOT_SIGNATURE_FORMAT_SPECIFIER"] = (
+                format_specifier
+            )
 
         # Unless explicitly specified in the calling environment set
         # TARGET_BUILD_VARIANT=user.
@@ -452,7 +497,6 @@ class SnapshotBuilder:
             "--soong-only",
             f"TARGET_BUILD_VARIANT={target_build_variant}",
             "TARGET_PRODUCT=mainline_sdk",
-            "MODULE_BUILD_FROM_SOURCE=true",
             # Make sure that metalava is built.
             "metalava",
         ] + target_paths
@@ -460,6 +504,13 @@ class SnapshotBuilder:
         env = os.environ.copy()
         env.update(extraEnv)
         self.subprocess_runner.run(cmd, env=env)
+
+        log_dir = os.path.join(self.soong_log_dir, build_release.name, tag)
+        os.makedirs(log_dir, exist_ok=True)
+        shutil.copy(os.path.join(self.out_dir, "build.trace.gz"), log_dir)
+        shutil.copy(os.path.join(self.out_dir, "soong.log"), log_dir)
+        shutil.copy(os.path.join(self.out_dir, "error.log"), log_dir)
+        shutil.copy(os.path.join(self.out_dir, "verbose.log.gz"), log_dir)
 
     def build_snapshots(self, build_release, modules):
         # Compute the paths to all the Soong generated sdk snapshot files
@@ -471,107 +522,8 @@ class SnapshotBuilder:
         ]
 
         if paths:
-            self.build_target_paths(build_release, paths)
+            self.build_target_paths(build_release, paths, "snapshots")
         return self.mainline_sdks_dir
-
-    def build_snapshots_for_build_r(self, build_release, modules):
-        # Build the snapshots as standard.
-        snapshot_dir = self.build_snapshots(build_release, modules)
-
-        # Each module will extract needed files from the original snapshot zip
-        # file and then use that to create a replacement zip file.
-        r_snapshot_dir = os.path.join(snapshot_dir, "for-R-build")
-        shutil.rmtree(r_snapshot_dir, ignore_errors=True)
-
-        build_number_file = os.path.join(self.out_dir, "soong/build_number.txt")
-
-        for module in modules:
-            apex = module.apex
-            dest_dir = os.path.join(r_snapshot_dir, apex)
-            os.makedirs(dest_dir, exist_ok=True)
-
-            # Write the bp file in the sdk_library sub-directory rather than the
-            # root of the zip file as it will be unpacked in a directory that
-            # already contains an Android.bp file that defines the corresponding
-            # apex_set.
-            bp_file = os.path.join(dest_dir, "sdk_library/Android.bp")
-            os.makedirs(os.path.dirname(bp_file), exist_ok=True)
-
-            # The first sdk in the list is the name to use.
-            sdk_name = module.sdks[0]
-
-            with open(bp_file, "w", encoding="utf8") as bp:
-                bp.write("// DO NOT EDIT. Auto-generated by the following:\n")
-                bp.write(f"//     {self.tool_path}\n")
-                bp.write(COPYRIGHT_BOILERPLATE)
-                aosp_apex = google_to_aosp_name(apex)
-
-                for library in module.for_r_build.sdk_libraries:
-                    module_name = library.name
-                    shared_library = str(library.shared_library).lower()
-                    sdk_file = sdk_snapshot_zip_file(snapshot_dir, sdk_name)
-                    extract_matching_files_from_zip(
-                        sdk_file,
-                        dest_dir,
-                        sdk_library_files_pattern(
-                            scope_pattern=r"(public|system|module-lib)",
-                            name_pattern=rf"({module_name}(-removed|-stubs)?)",
-                        ),
-                    )
-
-                    available_apexes = [f'"{aosp_apex}"']
-                    if aosp_apex != "com.android.tethering":
-                        available_apexes.append(f'"test_{aosp_apex}"')
-                    apex_available = ",\n        ".join(available_apexes)
-
-                    bp.write(f"""
-java_sdk_library_import {{
-    name: "{module_name}",
-    owner: "google",
-    prefer: true,
-    shared_library: {shared_library},
-    apex_available: [
-        {apex_available},
-    ],
-    public: {{
-        jars: ["public/{module_name}-stubs.jar"],
-        current_api: "public/{module_name}.txt",
-        removed_api: "public/{module_name}-removed.txt",
-        sdk_version: "module_current",
-    }},
-    system: {{
-        jars: ["system/{module_name}-stubs.jar"],
-        current_api: "system/{module_name}.txt",
-        removed_api: "system/{module_name}-removed.txt",
-        sdk_version: "module_current",
-    }},
-    module_lib: {{
-        jars: ["module-lib/{module_name}-stubs.jar"],
-        current_api: "module-lib/{module_name}.txt",
-        removed_api: "module-lib/{module_name}-removed.txt",
-        sdk_version: "module_current",
-    }},
-}}
-""")
-
-                # Copy the build_number.txt file into the snapshot.
-                snapshot_build_number_file = os.path.join(
-                    dest_dir, "snapshot-creation-build-number.txt"
-                )
-                shutil.copy(build_number_file, snapshot_build_number_file)
-
-            # Make sure that all the paths being added to the zip file have a
-            # fixed timestamp so that the contents of the zip file do not depend
-            # on when this script is run, only the inputs.
-            for root, dirs, files in os.walk(dest_dir):
-                set_default_timestamp(root, dirs)
-                set_default_timestamp(root, files)
-
-            # Now zip up the files into a snapshot zip file.
-            base_file = os.path.join(r_snapshot_dir, sdk_name + "-current")
-            shutil.make_archive(base_file, "zip", dest_dir)
-
-        return r_snapshot_dir
 
     @staticmethod
     def does_sdk_library_support_latest_api(sdk_library):
@@ -642,7 +594,7 @@ java_sdk_library_import {{
                 target_paths.extend(paths)
                 target_dict[sdk_info_file] = dict_item
         if target_paths:
-            self.build_target_paths(build_release, target_paths)
+            self.build_target_paths(build_release, target_paths, "sdk_scope")
         return target_dict
 
     def reformat_signature_file(self, signature_file):
@@ -884,7 +836,9 @@ class BuildRelease:
     # Must be a value suitable for passing to Metalava via the --format command
     # line option. If this is an empty string then the snapshot will use the
     # default value for the current build.
-    signature_format_specifier: str = "2.0:overloaded-method-order=source,add-additional-overrides=yes"
+    signature_format_specifier: str = (
+        "2.0:overloaded-method-order=source,add-additional-overrides=yes"
+    )
 
     # Whether the generated snapshots should include flagged APIs. Defaults to
     # false because flagged APIs are not suitable for use outside Android.
@@ -929,15 +883,6 @@ def create_no_dist_snapshot(
     print(f"create_no_dist_snapshot for modules {[m.apex for m in modules]}")
 
 
-def create_dist_snapshot_for_r(
-    build_release: BuildRelease,
-    producer: "SdkDistProducer",
-    modules: List["MainlineModule"],
-):
-    """Generate a snapshot suitable for use in an R build."""
-    producer.product_dist_for_build_r(build_release, modules)
-
-
 def create_sdk_snapshots_in_soong(
     build_release: BuildRelease,
     producer: "SdkDistProducer",
@@ -966,8 +911,8 @@ Q = BuildRelease(
 )
 R = BuildRelease(
     name="R",
-    # Generate a simple snapshot for R.
-    creator=create_dist_snapshot_for_r,
+    # Mainline R support was deprecated in 2025.
+    creator=create_no_dist_snapshot,
     # By default a BuildRelease creates an environment to pass to Soong that
     # creates a release specific snapshot. However, Soong does not yet (and is
     # unlikely to) support building an sdk snapshot for R so create an empty
@@ -1094,16 +1039,6 @@ class SdkLibrary:
 
 
 @dataclasses.dataclass(frozen=True)
-class ForRBuild:
-    """Data structure needed for generating a snapshot for an R build."""
-
-    # The java_sdk_library modules to export to the r snapshot.
-    sdk_libraries: typing.List[SdkLibrary] = dataclasses.field(
-        default_factory=list
-    )
-
-
-@dataclasses.dataclass(frozen=True)
 class MainlineModule:
     """Represents an unbundled mainline module.
 
@@ -1131,8 +1066,6 @@ class MainlineModule:
         namespace="ANDROID",
         name="module_build_from_source",
     )
-
-    for_r_build: typing.Optional[ForRBuild] = None
 
     # The last release on which this module was optional.
     #
@@ -1170,6 +1103,10 @@ class MainlineModule:
     # The module key of SdkModule Enum defined in
     # packages/modules/common/proto/sdk.proto.
     module_proto_key: str = ""
+
+    # The name of the flag that controls whether this module is enabled.
+    # If not set, the module is always enabled.
+    flag: typing.Optional[str] = None
 
     def __post_init__(self):
         # If short_name is not set then set it to the last component of the apex
@@ -1250,6 +1187,21 @@ class BundledMainlineModule(MainlineModule):
         return []
 
 
+@functools.lru_cache(maxsize=None)
+def is_flag_enabled(flag_name):
+    try:
+        command = f"source build/envsetup.sh >/dev/null && get_build_var {flag_name}"
+        result = subprocess.run(
+            ["bash", "-c", command],
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip() == "true"
+    except Exception as e:
+        print(f"Error checking if flag '{flag_name}' is enabled: {e}")
+        return False
+
+
 # List of mainline modules.
 MAINLINE_MODULES = [
     MainlineModule(
@@ -1304,10 +1256,6 @@ MAINLINE_MODULES = [
             "conscrypt-module-host-exports",
         ],
         first_release=Q,
-        # No conscrypt java_sdk_library modules are exported to the R snapshot.
-        # Conscrypt was updatable in R but the generate_ml_bundle.sh does not
-        # appear to generate a snapshot for it.
-        for_r_build=None,
         last_optional_release=LATEST,
         module_proto_key="CONSCRYPT",
     ),
@@ -1338,14 +1286,6 @@ MAINLINE_MODULES = [
         apex="com.android.ipsec",
         sdks=["ipsec-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(
-                    name="android.net.ipsec.ike",
-                    shared_library=True,
-                ),
-            ]
-        ),
         last_optional_release=LATEST,
         module_proto_key="IPSEC",
     ),
@@ -1353,11 +1293,6 @@ MAINLINE_MODULES = [
         apex="com.android.media",
         sdks=["media-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-media"),
-            ]
-        ),
         last_optional_release=LATEST,
         module_proto_key="MEDIA",
     ),
@@ -1365,11 +1300,6 @@ MAINLINE_MODULES = [
         apex="com.android.mediaprovider",
         sdks=["mediaprovider-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-mediaprovider"),
-            ]
-        ),
         # MP is a mandatory mainline module but in some cases (b/294190883) this
         # needs to be optional for Android Go on T. GTS tests might be needed to
         # to check the specific condition mentioned in the bug.
@@ -1395,14 +1325,6 @@ MAINLINE_MODULES = [
         apex="com.android.permission",
         sdks=["permission-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-permission"),
-                # framework-permission-s is not needed on R as it contains classes
-                # that are provided in R by non-updatable parts of the
-                # bootclasspath.
-            ]
-        ),
         # Although Permission is not, and has never been, optional for GMS
         # capable devices it does need to be treated as optional at build time
         # when building non-GMS devices.
@@ -1440,11 +1362,6 @@ MAINLINE_MODULES = [
             "sdkextensions-host-exports",
         ],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-sdkextensions"),
-            ]
-        ),
         last_optional_release=LATEST,
         module_proto_key="SDK_EXTENSIONS",
     ),
@@ -1452,11 +1369,6 @@ MAINLINE_MODULES = [
         apex="com.android.os.statsd",
         sdks=["statsd-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-statsd"),
-            ]
-        ),
         last_optional_release=LATEST,
         module_proto_key="STATSD",
     ),
@@ -1471,12 +1383,10 @@ MAINLINE_MODULES = [
         apex="com.android.tethering",
         sdks=["tethering-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-tethering"),
-            ]
-        ),
         last_optional_release=LATEST,
+        additional_transformations=[
+            TetheringTelephonyDependencyRemover("Android.bp"),
+        ],
         module_proto_key="TETHERING",
     ),
     MainlineModule(
@@ -1505,11 +1415,6 @@ MAINLINE_MODULES = [
         apex="com.android.wifi",
         sdks=["wifi-module-sdk"],
         first_release=R,
-        for_r_build=ForRBuild(
-            sdk_libraries=[
-                SdkLibrary(name="framework-wifi"),
-            ]
-        ),
         # Wifi has always been and is still optional.
         last_optional_release=LATEST,
         module_proto_key="",
@@ -1618,19 +1523,6 @@ class SdkDistProducer:
                     " build release"
                 )
                 build_release.creator(build_release, self, filtered_modules)
-
-    def product_dist_for_build_r(self, build_release, modules):
-        # Although we only need a subset of the files that a java_sdk_library
-        # adds to an sdk snapshot generating the whole snapshot is the simplest
-        # way to ensure that all the necessary files are produced.
-
-        # Filter out any modules that do not provide sdk for R.
-        modules = [m for m in modules if m.for_r_build]
-
-        snapshot_dir = self.snapshot_builder.build_snapshots_for_build_r(
-            build_release, modules
-        )
-        self.populate_unbundled_dist(build_release, modules, snapshot_dir)
 
     def produce_unbundled_dist_for_build_release(self, build_release, modules):
         modules = [m for m in modules if not m.is_bundled()]
@@ -1789,7 +1681,9 @@ class SdkDistProducer:
 
             # Replace the original entries in the zip with the transformed
             # files.
-            paths = [transformation.path for transformation in transformations]
+            paths = sorted(
+                set(transformation.path for transformation in transformations)
+            )
             copy_zip_and_replace(
                 self, src_sdk_zip, dest_sdk_zip, tmp_dir, paths
             )
@@ -1828,7 +1722,7 @@ def copy_zip_and_replace(producer, src_zip_path, dest_zip_path, src_dir, paths):
     # not affected by a change of directory.
     abs_src_zip_path = os.path.abspath(src_zip_path)
     abs_dest_zip_path = os.path.abspath(dest_zip_path)
-
+    paths = sorted(set(paths))
     # Make sure that all the paths being added to the zip file have a fixed
     # timestamp so that the contents of the zip file do not depend on when this
     # script is run, only the inputs.
@@ -1856,7 +1750,9 @@ def apply_transformations(producer, tmp_dir, transformations, build_release):
         os.utime(path, (modified, modified))
 
 
-def create_producer(tool_path, metalava_path, skip_allowed_deps_check):
+def create_producer(
+    tool_path, metalava_path, skip_allowed_deps_check, soong_log_path
+):
     # Variables initialized from environment variables that are set by the
     # calling mainline_modules_sdks.sh.
     out_dir = os.environ["OUT_DIR"]
@@ -1875,6 +1771,7 @@ def create_producer(tool_path, metalava_path, skip_allowed_deps_check):
         metalava_path=str(metalava_path),
         subprocess_runner=subprocess_runner,
         out_dir=out_dir,
+        soong_log_dir=os.path.join(dist_dir, soong_log_path),
         skip_allowed_deps_check=skip_allowed_deps_check,
     )
     return SdkDistProducer(
@@ -1946,6 +1843,11 @@ def filter_modules(modules, target_build_apps):
     return modules
 
 
+def filter_modules_by_flag(modules):
+    """Filters out modules that are behind a feature flag which is not enabled."""
+    return [m for m in modules if not m.flag or is_flag_enabled(m.flag)]
+
+
 def main(args):
     """Program entry point."""
     if not os.path.exists("build/make/core/Makefile"):
@@ -1988,6 +1890,11 @@ def main(args):
         action="store_true",
         help="Skip apex-allowed-deps-check.",
     )
+    args_parser.add_argument(
+        "--soong-log-path",
+        help="The path in the dist dir to store soong log files.",
+        default="logs/soong_log",
+    )
     args = args_parser.parse_args(args)
 
     build_releases = ALL_BUILD_RELEASES
@@ -2004,6 +1911,8 @@ def main(args):
         MAINLINE_MODULES + BUNDLED_MAINLINE_MODULES, target_build_apps
     )
 
+    modules = filter_modules_by_flag(modules)
+
     # Also build the platform Mainline SDKs either if no specific modules are
     # requested or if --build-platform-sdks-for-mainline is given.
     if not target_build_apps or args.build_platform_sdks_for_mainline:
@@ -2013,6 +1922,7 @@ def main(args):
         args.tool_path,
         args.metalava_path,
         args.skip_allowed_deps_check,
+        args.soong_log_path,
     )
     producer.dist_generate_sdk_supported_modules_file(modules)
     producer.generate_mainline_modules_info_file(
